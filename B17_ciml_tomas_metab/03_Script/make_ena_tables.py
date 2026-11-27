@@ -13,7 +13,15 @@
 #
 #   Usage (from the project directory, raw reads in 00_RowData):
 #       python3 03_Script/make_ena_tables.py --study PRJEBxxxxx \
-#           --latitude 43.23 --longitude 5.44
+#           --latitude 43.23 --longitude 5.44 \
+#           --sample-template Checklist_GSC-MIxS_host_associated.tsv \
+#           --read-template <read template downloaded from Webin>.tsv
+#
+#   With --sample-template / --read-template (the .tsv files downloaded
+#   from the Webin Portal, NOT re-saved with Excel), the templates are
+#   filled directly: their first lines ("Checklist ...", field names,
+#   "#units") are kept and every column is filled by name. Upload the
+#   *_webin.tsv files as they are (tab-separated, no BOM).
 #
 #   Check every value before the submission (collection dates, location,
 #   diet description, project name): see the WARNING lines.
@@ -50,6 +58,53 @@ def md5(path):
     return h.hexdigest()
 
 
+def read_lines(path):
+    """Lines of a template, without BOM, carriage returns and the empty
+    cells that a spreadsheet program appends at the end of a line."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        lines = fh.read().replace("\r\n", "\n").replace("\r", "\n")
+    return [line.rstrip("\t") for line in lines.split("\n") if line.strip()]
+
+
+def fill_template(template, records, key, out_path, warnings):
+    """Fill a Webin template: lines before the field-name line (e.g.
+    'Checklist<TAB>ERC000013<TAB>...') and the '#...' lines after it (e.g.
+    '#units') are kept; one row per record, columns matched by name."""
+    lines = read_lines(template)
+    try:
+        h = next(i for i, line in enumerate(lines)
+                 if key in [c.strip().strip('"') for c in line.split("\t")])
+    except StopIteration:
+        sys.exit(f"ERROR: no '{key}' column in {template}")
+    header = [c.strip().strip('"') for c in lines[h].split("\t")]
+    body = h + 1
+    while body < len(lines) and lines[body].startswith("#"):
+        body += 1
+    if body < len(lines):
+        warnings.append(f"{template}: {len(lines) - body} existing data rows "
+                        "ignored (only the template header is kept)")
+    unused = sorted(set(records[0]) - set(header)) if records else []
+    if unused:
+        warnings.append(f"{template}: columns not in the template, not "
+                        f"written (tick them in the Webin Portal if wanted): "
+                        f"{', '.join(unused)}")
+    empty = [c for c in header if c and records and c not in records[0]]
+    if empty:
+        warnings.append(f"{template}: template columns left empty: "
+                        f"{', '.join(empty)}")
+    with open(out_path, "w", encoding="ascii", errors="replace",
+              newline="") as out:
+        for line in lines[:h + 1]:
+            out.write(line + "\n")
+        for line in lines[h + 1:body]:  # '#units' etc.: one cell per column
+            cells = line.split("\t")
+            cells += [""] * (len(header) - len(cells))
+            out.write("\t".join(cells) + "\n")
+        for rec in records:
+            out.write("\t".join(str(rec.get(c, "")) for c in header) + "\n")
+    print(f"{out_path}: {len(records)} rows (template {template})")
+
+
 def collection_date(name):
     """DDMMYY at the end of Name-sample (M2CTL-0-281117_Feces) -> ISO."""
     m = re.search(r"-(\d{2})(\d{2})(\d{2})_", name)
@@ -81,6 +136,12 @@ def main(argv=None):
                    metavar="CODE=DESCRIPTION",
                    help="host diet description, e.g. "
                         "'SAM=undernutrition diet (SAM)'; repeatable")
+    p.add_argument("--sample-template",
+                   help="sample spreadsheet downloaded from the Webin Portal "
+                        "(checklist GSC MIxS host associated, ERC000013)")
+    p.add_argument("--read-template",
+                   help="read spreadsheet downloaded from the Webin Portal "
+                        "(paired reads, two FASTQ files)")
     p.add_argument("--no-md5", action="store_true",
                    help="do not compute the MD5 checksums (quick test)")
     p.add_argument("--outdir", default=".")
@@ -167,6 +228,14 @@ def main(argv=None):
                 writer.writeheader()
                 writer.writerows(table)
         print(f"{path}: {len(table)} rows")
+    if args.sample_template and samples:
+        fill_template(args.sample_template, samples, "sample_alias",
+                      os.path.join(args.outdir, "ena_samples_webin.tsv"),
+                      warnings)
+    if args.read_template and reads:
+        fill_template(args.read_template, reads, "forward_file_name",
+                      os.path.join(args.outdir, "ena_reads_webin.tsv"),
+                      warnings)
     if not args.study:
         warnings.append("no --study: fill the 'study' column of ena_reads.tsv")
     if "not provided" in (args.latitude, args.longitude):
