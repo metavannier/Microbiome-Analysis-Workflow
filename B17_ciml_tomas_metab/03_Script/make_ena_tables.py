@@ -60,17 +60,20 @@ def md5(path):
 
 def read_lines(path):
     """Lines of a template, without BOM, carriage returns and the empty
-    cells that a spreadsheet program appends at the end of a line."""
+    cells that a spreadsheet program appends at the end of a line, and
+    the line ending of the template."""
     with open(path, encoding="utf-8-sig", newline="") as fh:
-        lines = fh.read().replace("\r\n", "\n").replace("\r", "\n")
-    return [line.rstrip("\t") for line in lines.split("\n") if line.strip()]
+        text = fh.read()
+    eol = "\r\n" if "\r\n" in text else "\n"
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return [line.rstrip("\t") for line in text.split("\n") if line.strip()], eol
 
 
 def fill_template(template, records, key, out_path, warnings):
     """Fill a Webin template: lines before the field-name line (e.g.
     'Checklist<TAB>ERC000013<TAB>...') and the '#...' lines after it (e.g.
     '#units') are kept; one row per record, columns matched by name."""
-    lines = read_lines(template)
+    lines, eol = read_lines(template)
     try:
         h = next(i for i, line in enumerate(lines)
                  if key in [c.strip().strip('"') for c in line.split("\t")])
@@ -95,22 +98,24 @@ def fill_template(template, records, key, out_path, warnings):
     with open(out_path, "w", encoding="ascii", errors="replace",
               newline="") as out:
         for line in lines[:h + 1]:
-            out.write(line + "\n")
+            out.write(line + eol)
         for line in lines[h + 1:body]:  # '#units' etc.: one cell per column
             cells = line.split("\t")
             cells += [""] * (len(header) - len(cells))
-            out.write("\t".join(cells) + "\n")
+            out.write("\t".join(cells) + eol)
         for rec in records:
-            out.write("\t".join(str(rec.get(c, "")) for c in header) + "\n")
+            out.write("\t".join(str(rec.get(c, "")) for c in header) + eol)
     print(f"{out_path}: {len(records)} rows (template {template})")
 
 
-def collection_date(name):
-    """DDMMYY at the end of Name-sample (M2CTL-0-281117_Feces) -> ISO."""
-    m = re.search(r"-(\d{2})(\d{2})(\d{2})_", name)
+def collection_date(name, fixes):
+    """DDMMYY at the end of Name-sample (M2CTL-0-281117_Feces) -> ISO;
+    fixes: {'040411': '040418'} corrects a wrong date in the names."""
+    m = re.search(r"-(\d{6})_", name)
     if not m:
         return "not provided", "no date in the sample name"
-    day, month, year = (int(x) for x in m.groups())
+    token = fixes.get(m.group(1), m.group(1))
+    day, month, year = int(token[:2]), int(token[2:4]), int(token[4:])
     try:
         date = datetime.date(2000 + year, month, day).isoformat()
     except ValueError:
@@ -136,6 +141,10 @@ def main(argv=None):
                    metavar="CODE=DESCRIPTION",
                    help="host diet description, e.g. "
                         "'SAM=undernutrition diet (SAM)'; repeatable")
+    p.add_argument("--fix-date", action="append", default=[],
+                   metavar="DDMMYY=DDMMYY",
+                   help="correct a date of the sample names, e.g. "
+                        "040411=040418; repeatable")
     p.add_argument("--sample-template",
                    help="sample spreadsheet downloaded from the Webin Portal "
                         "(checklist GSC MIxS host associated, ERC000013)")
@@ -148,6 +157,10 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     diets = dict(d.split("=", 1) for d in args.diet)
+    fixes = dict(f.split("=", 1) for f in args.fix_date)
+    bad = [f for f in fixes.items() if not all(re.fullmatch(r"\d{6}", x) for x in f)]
+    if bad:
+        sys.exit(f"ERROR: --fix-date expects DDMMYY=DDMMYY, got {bad}")
     with open(args.metadata, newline="") as fh:
         rows = [r for r in csv.DictReader(fh, delimiter="\t")
                 if r["sample-id"].strip() and not r["sample-id"].startswith("#")]
@@ -157,7 +170,7 @@ def main(argv=None):
         sid = r["sample-id"].strip()
         site, medium, label = BODY_SITE.get(
             r["Body-site"], (r["Body-site"], r["Body-site"], r["Body-site"]))
-        date, note = collection_date(r["Name-sample"])
+        date, note = collection_date(r["Name-sample"], fixes)
         if note:
             warnings.append(f"{sid}: collection date {date} ({note}): check it")
         diet = diets.get(r["Diet"], f"{r['Diet']} diet")
@@ -202,6 +215,7 @@ def main(argv=None):
             "library_source": "METAGENOMIC",
             "library_selection": "PCR",
             "library_strategy": "AMPLICON",
+            "library_layout": "PAIRED",
             "design_description": "16S rRNA gene V3-V4 amplicon (341F/785R) "
                                   "of two DNA extractions pooled per sample, "
                                   "Illumina 16S Metagenomic Sequencing Library "
