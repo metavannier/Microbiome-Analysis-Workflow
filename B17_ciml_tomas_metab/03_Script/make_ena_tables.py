@@ -29,11 +29,17 @@ import os
 import re
 import sys
 
-BODY_SITE = {  # Body-site of sample-metadata.tsv -> host body site, medium
-    "Feces": ("colon", "feces"),
-    "Caecum": ("caecum", "caecum content"),
-    "Ileal": ("ileum", "ileum content"),
+# Body-site of sample-metadata.tsv -> (host body site and local
+# environmental context [UBERON], environmental medium [ENVO], label).
+# No ontology term exists for the caecal content: free text.
+BODY_SITE = {
+    "Feces": ("colon [UBERON:0001155]", "fecal material [ENVO:00002003]",
+              "feces"),
+    "Caecum": ("caecum [UBERON:0001153]", "caecal content", "caecal content"),
+    "Ileal": ("ileum [UBERON:0002116]", "chyme material [ENVO:02000026]",
+              "ileal content"),
 }
+BROAD_SCALE = "laboratory environment [ENVO:01001405]"
 
 
 def md5(path):
@@ -88,7 +94,8 @@ def main(argv=None):
     samples, reads, warnings = [], [], []
     for r in rows:
         sid = r["sample-id"].strip()
-        site, medium = BODY_SITE.get(r["Body-site"], (r["Body-site"], r["Body-site"]))
+        site, medium, label = BODY_SITE.get(
+            r["Body-site"], (r["Body-site"], r["Body-site"], r["Body-site"]))
         date, note = collection_date(r["Name-sample"])
         if note:
             warnings.append(f"{sid}: collection date {date} ({note}): check it")
@@ -98,16 +105,16 @@ def main(argv=None):
             "tax_id": "410661",
             "scientific_name": "mouse gut metagenome",
             "sample_title": f"{r['Sexe']} mouse, {r['Diet']} diet, "
-                            f"{medium} ({sid})",
+                            f"{label} ({sid})",
             "sample_description": f"{r['Name-sample']}; 16S rRNA gene V3-V4 "
-                                  f"amplicon of the {medium}",
+                                  f"amplicon of the {label}",
             "project name": args.project_name,
             "collection date": date,
             "geographic location (country and/or sea)": args.country,
             "geographic location (latitude)": args.latitude,
             "geographic location (longitude)": args.longitude,
-            "broad-scale environmental context": "laboratory environment",
-            "local environmental context": "mouse intestine",
+            "broad-scale environmental context": BROAD_SCALE,
+            "local environmental context": site,
             "environmental medium": medium,
             "host scientific name": "Mus musculus",
             "host taxid": "10090",
