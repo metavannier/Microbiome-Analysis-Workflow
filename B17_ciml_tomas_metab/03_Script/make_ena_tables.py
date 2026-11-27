@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# #################################################################
+#
+#   Tables for the submission of the raw reads to the European
+#   Nucleotide Archive (ENA, Webin Portal):
+#
+#   - ena_samples.tsv: one row per sample, columns named as the fields
+#     of the checklist "GSC MIxS host associated" (ERC000013), to copy
+#     into the sample spreadsheet downloaded from the Webin Portal;
+#   - ena_reads.tsv: one row per sample (paired FASTQ files with their
+#     MD5 checksums), columns of the Webin "paired reads, two FASTQ
+#     files" read spreadsheet.
+#
+#   Usage (from the project directory, raw reads in 00_RowData):
+#       python3 03_Script/make_ena_tables.py --study PRJEBxxxxx \
+#           --latitude 43.23 --longitude 5.44
+#
+#   Check every value before the submission (collection dates, location,
+#   diet description, project name): see the WARNING lines.
+#
+# #################################################################
+
+import argparse
+import csv
+import datetime
+import glob
+import hashlib
+import os
+import re
+import sys
+
+BODY_SITE = {  # Body-site of sample-metadata.tsv -> host body site, medium
+    "Feces": ("colon", "feces"),
+    "Caecum": ("caecum", "caecum content"),
+    "Ileal": ("ileum", "ileum content"),
+}
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def collection_date(name):
+    """DDMMYY at the end of Name-sample (M2CTL-0-281117_Feces) -> ISO."""
+    m = re.search(r"-(\d{2})(\d{2})(\d{2})_", name)
+    if not m:
+        return "not provided", "no date in the sample name"
+    day, month, year = (int(x) for x in m.groups())
+    try:
+        date = datetime.date(2000 + year, month, day).isoformat()
+    except ValueError:
+        return "not provided", f"invalid date in {name}"
+    note = f"year 20{year:02d} in {name}" if year < 15 else ""
+    return date, note
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--metadata", default="sample-metadata.tsv")
+    p.add_argument("--raw-dir", default="00_RowData")
+    p.add_argument("--r1-suffix", default="_R1_001.fastq.gz")
+    p.add_argument("--r2-suffix", default="_R2_001.fastq.gz")
+    p.add_argument("--study", default="",
+                   help="study accession (PRJEB...) or alias registered "
+                        "in the Webin Portal")
+    p.add_argument("--project-name", default="Undernutrition mouse gut microbiota")
+    p.add_argument("--country", default="France")
+    p.add_argument("--latitude", default="not provided")
+    p.add_argument("--longitude", default="not provided")
+    p.add_argument("--diet", action="append", default=[],
+                   metavar="CODE=DESCRIPTION",
+                   help="host diet description, e.g. "
+                        "'SAM=undernutrition diet (SAM)'; repeatable")
+    p.add_argument("--no-md5", action="store_true",
+                   help="do not compute the MD5 checksums (quick test)")
+    p.add_argument("--outdir", default=".")
+    args = p.parse_args(argv)
+
+    diets = dict(d.split("=", 1) for d in args.diet)
+    with open(args.metadata, newline="") as fh:
+        rows = [r for r in csv.DictReader(fh, delimiter="\t")
+                if r["sample-id"].strip() and not r["sample-id"].startswith("#")]
+
+    samples, reads, warnings = [], [], []
+    for r in rows:
+        sid = r["sample-id"].strip()
+        site, medium = BODY_SITE.get(r["Body-site"], (r["Body-site"], r["Body-site"]))
+        date, note = collection_date(r["Name-sample"])
+        if note:
+            warnings.append(f"{sid}: collection date {date} ({note}): check it")
+        diet = diets.get(r["Diet"], f"{r['Diet']} diet")
+        samples.append({
+            "sample_alias": sid,
+            "tax_id": "410661",
+            "scientific_name": "mouse gut metagenome",
+            "sample_title": f"{r['Sexe']} mouse, {r['Diet']} diet, "
+                            f"{medium} ({sid})",
+            "sample_description": f"{r['Name-sample']}; 16S rRNA gene V3-V4 "
+                                  f"amplicon of the {medium}",
+            "project name": args.project_name,
+            "collection date": date,
+            "geographic location (country and/or sea)": args.country,
+            "geographic location (latitude)": args.latitude,
+            "geographic location (longitude)": args.longitude,
+            "broad-scale environmental context": "laboratory environment",
+            "local environmental context": "mouse intestine",
+            "environmental medium": medium,
+            "host scientific name": "Mus musculus",
+            "host taxid": "10090",
+            "host sex": r["Sexe"].lower(),
+            "host body site": site,
+            "host diet": diet,
+            "target gene": "16S rRNA",
+            "target subfragment": "V3-V4",
+            "pcr primers": "FWD:CCTACGGGNGGCWGCAG;REV:GACTACHVGGGTATCTAATCC",
+            "pcr conditions": "45 cycles, KAPA HiFi HotStart ReadyMix",
+        })
+
+        r1 = glob.glob(os.path.join(args.raw_dir, f"{sid}_*{args.r1_suffix}"))
+        r2 = glob.glob(os.path.join(args.raw_dir, f"{sid}_*{args.r2_suffix}"))
+        if len(r1) != 1 or len(r2) != 1:
+            warnings.append(f"{sid}: expected one R1 and one R2 file in "
+                            f"{args.raw_dir}, found {len(r1)} and {len(r2)}")
+            continue
+        reads.append({
+            "sample": sid,
+            "study": args.study,
+            "instrument_model": "Illumina MiSeq",
+            "library_name": sid,
+            "library_source": "METAGENOMIC",
+            "library_selection": "PCR",
+            "library_strategy": "AMPLICON",
+            "design_description": "16S rRNA gene V3-V4 amplicon (341F/785R) "
+                                  "of two DNA extractions pooled per sample, "
+                                  "Illumina 16S Metagenomic Sequencing Library "
+                                  "Preparation, MiSeq 2x250 bp",
+            "library_construction_protocol": "PCR 45 cycles with KAPA HiFi "
+                                             "HotStart ReadyMix and 341F/785R "
+                                             "primers with Illumina overhang "
+                                             "adapters, AMPure purification, "
+                                             "dual-index PCR",
+            "insert_size": "465",
+            "forward_file_name": os.path.basename(r1[0]),
+            "forward_file_md5": "" if args.no_md5 else md5(r1[0]),
+            "reverse_file_name": os.path.basename(r2[0]),
+            "reverse_file_md5": "" if args.no_md5 else md5(r2[0]),
+        })
+
+    os.makedirs(args.outdir, exist_ok=True)
+    for name, table in (("ena_samples.tsv", samples), ("ena_reads.tsv", reads)):
+        path = os.path.join(args.outdir, name)
+        with open(path, "w", newline="") as out:
+            if table:
+                writer = csv.DictWriter(out, fieldnames=list(table[0]),
+                                        delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(table)
+        print(f"{path}: {len(table)} rows")
+    if not args.study:
+        warnings.append("no --study: fill the 'study' column of ena_reads.tsv")
+    if "not provided" in (args.latitude, args.longitude):
+        warnings.append("latitude/longitude 'not provided': give the "
+                        "coordinates of the animal facility if possible")
+    for w in warnings:
+        print("WARNING:", w, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
