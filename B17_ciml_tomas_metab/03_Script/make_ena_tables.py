@@ -108,6 +108,24 @@ def fill_template(template, records, key, out_path, warnings):
     print(f"{out_path}: {len(records)} rows (template {template})")
 
 
+def read_accessions(path, sample_ids):
+    """Sample alias -> accession from a Webin 'Samples report' export
+    (CSV or TSV, any column order): in each row, a cell equal to a sample
+    ID of the metadata and a cell ERS.../SAMEA... ."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        text = fh.read()
+    delim = "\t" if text.count("\t") > text.count(",") else ","
+    acc = {}
+    for row in csv.reader(text.splitlines(), delimiter=delim):
+        cells = [c.strip().strip('"') for c in row]
+        alias = next((c for c in cells if c in sample_ids), None)
+        ers = next((c for c in cells if re.fullmatch(r"ERS\d+", c)), None)
+        sam = next((c for c in cells if re.fullmatch(r"SAM[END][AG]?\d+", c)), None)
+        if alias and (ers or sam):
+            acc[alias] = ers or sam
+    return acc
+
+
 def collection_date(name, fixes):
     """DDMMYY at the end of Name-sample (M2CTL-0-281117_Feces) -> ISO;
     fixes: {'040411': '040418'} corrects a wrong date in the names."""
@@ -145,6 +163,10 @@ def main(argv=None):
                    metavar="DDMMYY=DDMMYY",
                    help="correct a date of the sample names, e.g. "
                         "040411=040418; repeatable")
+    p.add_argument("--sample-accessions",
+                   help="'Samples report' exported from the Webin Portal: "
+                        "the reads then refer to the samples by accession "
+                        "(ERS.../SAMEA...) instead of alias")
     p.add_argument("--sample-template",
                    help="sample spreadsheet downloaded from the Webin Portal "
                         "(checklist GSC MIxS host associated, ERC000013)")
@@ -166,6 +188,18 @@ def main(argv=None):
                 if r["sample-id"].strip() and not r["sample-id"].startswith("#")]
 
     samples, reads, warnings = [], [], []
+    accessions = {}
+    if args.sample_accessions:
+        accessions = read_accessions(args.sample_accessions,
+                                     {r["sample-id"].strip() for r in rows})
+        missing = [r["sample-id"].strip() for r in rows
+                   if r["sample-id"].strip() not in accessions]
+        print(f"{args.sample_accessions}: accessions of {len(accessions)} "
+              f"samples")
+        if missing:
+            warnings.append(f"no accession in {args.sample_accessions} for "
+                            f"{len(missing)} samples (alias kept): "
+                            + ", ".join(missing))
     for r in rows:
         sid = r["sample-id"].strip()
         site, medium, label = BODY_SITE.get(
@@ -208,7 +242,7 @@ def main(argv=None):
                             f"{args.raw_dir}, found {len(r1)} and {len(r2)}")
             continue
         reads.append({
-            "sample": sid,
+            "sample": accessions.get(sid, sid),
             "study": args.study,
             "instrument_model": "Illumina MiSeq",
             "library_name": sid,
